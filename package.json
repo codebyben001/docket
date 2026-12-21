@@ -1,0 +1,13 @@
+{
+  "name": "docket",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "demo": "node docket.mjs demo",
+    "test": "node --test test/*.test.mjs",
+    "privacy": "node scripts/privacy-check.mjs"
+  }
+}
