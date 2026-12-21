@@ -2,7 +2,7 @@
 
 ## Beside the factory
 
-Docket is an optional add-on. It is not required for the skills install or the eleven-tool checkout. The [release path](https://codebyben.dev/path) still ends at the human gate. This tool keeps that gate as one decision on one artifact.
+Docket is an optional add-on. The skill is included in the site skills install. Running Docket stays optional, and it is not one of the eleven-tool checkouts. The [release path](https://codebyben.dev/path) still ends at the human gate. This tool keeps that gate as one decision on one artifact. Install the skills with `npx skills@latest add codebyben001/codebyben.dev`. This standalone `SKILL.md` stays available. Review local skill customizations before switching origins.
 
 This tool has one job: rank the decisions that need a person. Each thread keeps one decision artifact. The artifact is updated as the work progresses. The inbox shows only open decisions that need a person, ranked with production approval first. A person's choice is written back onto that artifact.
 
