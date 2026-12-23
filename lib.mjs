@@ -185,9 +185,54 @@ export function rankInbox(artifacts) {
     });
 }
 
+function incomingText(value, fallback) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : fallback;
+}
+
 export function putArtifact(dir, input) {
-  const existing = listArtifacts(dir).find((item) => item.thread === input.thread);
+  const thread = required(input.thread, "thread");
+  assertThread(thread);
+  const existing = listArtifacts(dir).find((item) => item.thread === thread);
   const history = [...(existing?.history ?? input.history ?? [])];
+  const kind = incomingText(input.kind, existing?.kind);
+  const question = incomingText(input.question, existing?.question);
+  if (existing?.status === "answered") {
+    const equivalent = existing.kind === kind && existing.question === question;
+    if (equivalent && input.reopen !== true) {
+      if (input.progress && existing.progress !== input.progress) {
+        history.push(`${input.updated ?? existing.updated} progress updated`);
+      }
+      return writeArtifact(dir, {
+        ...existing,
+        title: incomingText(input.title, existing.title),
+        priority: input.priority ?? existing.priority,
+        chatTurns: input.chatTurns ?? existing.chatTurns,
+        updated: incomingText(input.updated, existing.updated),
+        progress: incomingText(input.progress, existing.progress),
+        status: "answered",
+        choice: existing.choice,
+        note: existing.note,
+        needsPerson: false,
+        history,
+      });
+    }
+    if (input.reopen !== true) {
+      throw new Error("A changed question needs reopen: true.");
+    }
+    history.push(
+      `${incomingText(input.updated, existing.updated)} prior question: ${existing.question}; prior answer: ${existing.choice}; prior evidence: ${existing.progress}`,
+    );
+    return writeArtifact(dir, {
+      ...existing,
+      ...input,
+      thread,
+      status: "open",
+      choice: null,
+      note: null,
+      needsPerson: input.needsPerson ?? true,
+      history,
+    });
+  }
   if (input.progress && existing && existing.progress !== input.progress) {
     history.push(`${input.updated} progress updated`);
   } else if (!existing && history.length === 0) {
@@ -196,6 +241,7 @@ export function putArtifact(dir, input) {
   return writeArtifact(dir, {
     ...existing,
     ...input,
+    thread,
     status: "open",
     choice: null,
     note: null,
