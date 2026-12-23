@@ -1,6 +1,6 @@
 # Docket
 
-The active product is one skill from `codebyben001/codebyben.dev`. For a new task, use Resume on the verified site install page: [https://codebyben.dev/plugin](https://codebyben.dev/plugin). Skills deliver instructions and bundled static resources. They do not install a CLI, provision a Worker or run a checkout. Public marketplace commands still install v1 until a separately approved release. Do not claim v2 is already live.
+The active product is one skill from `codebyben001/codebyben.dev`. For a new task, use Resume on the verified site install page: [https://codebyben.dev/plugin](https://codebyben.dev/plugin). Skills deliver instructions and bundled static resources. They do not install a CLI, provision a Worker or run a checkout. New installs use CodeByBen 2.0.0. Start a fresh session and check that one CodeByBen skill is enabled. If you see an older copy, save your edits before disabling it.
 
 This standalone `SKILL.md` stays available as a legacy pointer under the same path and name. Pass selected thread context to Resume, or explain the site install if Resume is absent. Never read a whole account. The new skill never starts this repository, uploads the person's work here, or requires this checkout.
 

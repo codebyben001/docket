@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 This file is a legacy pointer for existing references. The skill name and this path stay `docket`.
 
-The active product is one skill from `codebyben001/codebyben.dev`. For a new task, use Resume on the verified site install page: https://codebyben.dev/plugin. Public marketplace commands still install v1 until a separately approved release. Do not claim v2 is already live.
+The active product is one skill from `codebyben001/codebyben.dev`. For a new task, use Resume on the verified site install page: https://codebyben.dev/plugin. New installs use CodeByBen 2.0.0. Start a fresh session and check that one CodeByBen skill is enabled. If you see an older copy, save your edits before disabling it.
 
 ## When
 
