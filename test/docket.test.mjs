@@ -148,19 +148,21 @@ test("twelve turns, hold replay and a changed question stay on one artifact", ()
     assert.equal(unchanged.choice, "hold");
     assert.equal(unchanged.question, held.question);
     const reopened = putArtifact(dir, {
-      ...migrationUpdate,
+      ...replayed,
       question: "May this rewritten schema move to production?",
       reopen: true,
       updated: "2026-01-08T11:00:00Z",
     });
     assert.equal(reopened.status, "open");
     assert.equal(reopened.choice, null);
+    assert.equal(reopened.needsPerson, true);
     assert.equal(reopened.question, "May this rewritten schema move to production?");
     assert.equal(
       reopened.history.some(
         (line) =>
           line.includes("prior question: May this database change move to production?") &&
           line.includes("prior answer: hold") &&
+          line.includes("prior note: The checkpoint is still stale.") &&
           line.includes("prior evidence:"),
       ),
       true,
@@ -180,6 +182,45 @@ test("twelve turns, hold replay and a changed question stay on one artifact", ()
       rankInbox(listArtifacts(dir)).map((item) => item.thread),
       ["missing-price", "receipt-copy"],
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("explicit reopen keeps the question ranked with earlier fields", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    const held = choose(dir, "migration", "hold", "The checkpoint is still stale.", SAMPLE_NOW);
+    assert.equal(held.needsPerson, false);
+    const reopened = putArtifact(dir, {
+      ...held,
+      question: "May this rewritten schema move to production?",
+      reopen: true,
+      updated: "2026-01-08T11:00:00Z",
+    });
+    assert.equal(reopened.status, "open");
+    assert.equal(reopened.needsPerson, true);
+    assert.equal(reopened.question, "May this rewritten schema move to production?");
+    assert.equal(reopened.choice, null);
+    assert.equal(
+      reopened.history.some(
+        (line) =>
+          line.includes(`prior question: ${held.question}`) &&
+          line.includes(`prior answer: ${held.choice}`) &&
+          line.includes(`prior note: ${held.note}`) &&
+          line.includes(`prior evidence: ${held.progress}`),
+      ),
+      true,
+    );
+    assert.deepEqual(
+      rankInbox(listArtifacts(dir)).map((item) => item.thread),
+      ["migration", "missing-price", "receipt-copy"],
+    );
+    const ranked = rankInbox(listArtifacts(dir)).find((item) => item.thread === "migration");
+    assert.equal(ranked.needsPerson, true);
+    assert.equal(ranked.status, "open");
+    assert.equal(ranked.question, "May this rewritten schema move to production?");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
