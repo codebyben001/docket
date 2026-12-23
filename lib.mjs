@@ -220,7 +220,7 @@ export function putArtifact(dir, input) {
       throw new Error("A changed question needs reopen: true.");
     }
     history.push(
-      `${incomingText(input.updated, existing.updated)} prior question: ${existing.question}; prior answer: ${existing.choice}; prior evidence: ${existing.progress}`,
+      `${incomingText(input.updated, existing.updated)} prior question: ${existing.question}; prior answer: ${existing.choice}; prior note: ${existing.note ?? ""}; prior evidence: ${existing.progress}`,
     );
     return writeArtifact(dir, {
       ...existing,
@@ -229,7 +229,7 @@ export function putArtifact(dir, input) {
       status: "open",
       choice: null,
       note: null,
-      needsPerson: input.needsPerson ?? true,
+      needsPerson: true,
       history,
     });
   }
