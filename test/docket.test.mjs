@@ -3,12 +3,16 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { choose, listArtifacts, putArtifact, rankInbox, readArtifact } from "../lib.mjs";
+import { assertThread, choose, listArtifacts, parseArtifact, putArtifact, rankInbox, readArtifact } from "../lib.mjs";
 import { runDemo } from "../docket.mjs";
-import { SAMPLE_NOW, seed } from "../sample.mjs";
+import { SAMPLE_NOW, migrationUpdate, seed } from "../sample.mjs";
 
 function tempDir() {
   return mkdtempSync(join(tmpdir(), "docket-test-"));
+}
+
+function migrationSeed() {
+  return seed.find((item) => item.thread === "migration");
 }
 
 test("demo ranks only person decisions and records the production hold", () => {
@@ -97,6 +101,148 @@ test("json put file round-trips through the artifact", () => {
     writeFileSync(file, JSON.stringify(seed[1]));
     putArtifact(dir, JSON.parse(readFileSync(file, "utf8")));
     assert.equal(readArtifact(dir, "receipt-copy").question.includes("Tax"), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("twelve turns, hold replay and a changed question stay on one artifact", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    putArtifact(dir, migrationUpdate);
+    const opened = readArtifact(dir, "migration");
+    assert.equal(opened.chatTurns, 12);
+    assert.equal(opened.status, "open");
+    assert.equal(
+      listArtifacts(dir).filter((item) => item.thread === "migration").length,
+      1,
+    );
+    assert.deepEqual(
+      rankInbox(listArtifacts(dir)).map((item) => item.thread),
+      ["migration", "missing-price", "receipt-copy"],
+    );
+    choose(dir, "migration", "hold", "The checkpoint is still stale.", SAMPLE_NOW);
+    const held = readArtifact(dir, "migration");
+    assert.equal(held.choice, "hold");
+    assert.equal(held.status, "answered");
+    putArtifact(dir, { ...migrationUpdate });
+    const replayed = readArtifact(dir, "migration");
+    assert.equal(replayed.choice, "hold");
+    assert.equal(replayed.status, "answered");
+    assert.equal(replayed.question, held.question);
+    assert.equal(replayed.note, "The checkpoint is still stale.");
+    assert.deepEqual(
+      rankInbox(listArtifacts(dir)).map((item) => item.thread),
+      ["missing-price", "receipt-copy"],
+    );
+    assert.throws(
+      () =>
+        putArtifact(dir, {
+          ...migrationUpdate,
+          question: "May this rewritten schema move to production?",
+        }),
+      /reopen: true/,
+    );
+    const unchanged = readArtifact(dir, "migration");
+    assert.equal(unchanged.choice, "hold");
+    assert.equal(unchanged.question, held.question);
+    const reopened = putArtifact(dir, {
+      ...migrationUpdate,
+      question: "May this rewritten schema move to production?",
+      reopen: true,
+      updated: "2026-01-08T11:00:00Z",
+    });
+    assert.equal(reopened.status, "open");
+    assert.equal(reopened.choice, null);
+    assert.equal(reopened.question, "May this rewritten schema move to production?");
+    assert.equal(
+      reopened.history.some(
+        (line) =>
+          line.includes("prior question: May this database change move to production?") &&
+          line.includes("prior answer: hold") &&
+          line.includes("prior evidence:"),
+      ),
+      true,
+    );
+    assert.equal(
+      listArtifacts(dir).filter((item) => item.thread === "migration").length,
+      1,
+    );
+    assert.deepEqual(
+      rankInbox(listArtifacts(dir)).map((item) => item.thread),
+      ["migration", "missing-price", "receipt-copy"],
+    );
+    assert.throws(() => choose(dir, "migration", "ship-now"), /Choice must be one of/);
+    const answered = choose(dir, "migration", "hold", "Review the rewritten question.", SAMPLE_NOW);
+    assert.equal(answered.choice, "hold");
+    assert.deepEqual(
+      rankInbox(listArtifacts(dir)).map((item) => item.thread),
+      ["missing-price", "receipt-copy"],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("malformed or out-of-scope thread ids still fail", () => {
+  const dir = tempDir();
+  try {
+    for (const thread of ["../migration", "Migration", "has space", "", "a".repeat(41)]) {
+      assert.throws(() => assertThread(thread), /Thread id/);
+      assert.throws(() => putArtifact(dir, { ...migrationSeed(), thread }), /Thread id|Missing thread/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("old artifacts still parse after an answered hold", () => {
+  const dir = tempDir();
+  const file = join(dir, "migration.md");
+  const text = `---
+thread: migration
+title: May this database change ship?
+kind: production
+needs_person: false
+priority: 1
+status: answered
+question: May this database change move to production?
+recommended: hold
+choices: hold, approve
+chat_turns: 12
+updated: 2026-01-08T10:00:00Z
+choice: hold
+note: The checkpoint is still stale.
+---
+
+## Progress
+Twelve chat turns later, the checkpoint is still stale. Production approval is still one decision.
+
+## Choice
+hold
+The checkpoint is still stale.
+
+## History
+- 2026-01-08T09:40:00Z artifact opened
+- 2026-01-08T10:00:00Z person chose hold
+`;
+  try {
+    writeFileSync(file, text);
+    const parsed = parseArtifact(text);
+    assert.equal(parsed.thread, "migration");
+    assert.equal(parsed.status, "answered");
+    assert.equal(parsed.choice, "hold");
+    const loaded = readArtifact(dir, "migration");
+    assert.equal(loaded.choice, "hold");
+    putArtifact(dir, { ...migrationUpdate });
+    const replayed = readArtifact(dir, "migration");
+    assert.equal(replayed.status, "answered");
+    assert.equal(replayed.choice, "hold");
+    assert.equal(
+      rankInbox(listArtifacts(dir)).some((item) => item.thread === "migration"),
+      false,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

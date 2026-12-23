@@ -1,42 +1,52 @@
 ---
 name: docket
-description: Rank the decisions that need a person, using one artifact per thread.
+description: Legacy pointer. Pass selected thread context to Resume.
+disable-model-invocation: true
 ---
 
 # Docket
 
-Rank the decisions that need a person.
+This file is a legacy pointer for existing references. The skill name and this path stay `docket`.
 
-This skill is included in the default site skills install. Running Docket stays optional. This standalone path stays available. Review local skill customizations before switching origins.
+The active product is one skill from `codebyben001/codebyben.dev`. For a new task, use Resume on the verified site install page: https://codebyben.dev/plugin. Public marketplace commands still install v1 until a separately approved release. Do not claim v2 is already live.
 
 ## When
 
-A thread has produced chat, and a person still needs to choose. Production approval is one decision.
+A person already chose on a thread, or a selected thread still needs a decision.
 
-## Run
+## Pass selected context
 
+Pass only the selected thread context to Resume. Never read a whole account.
+
+If Resume is present, give it that selected context. If Resume is absent, explain the site install at https://codebyben.dev/plugin.
+
+One manual export example, with no chat text:
+
+```json
+{
+  "thread": "migration",
+  "question": "May this database change move to production?",
+  "decisionKind": "production",
+  "answerState": "answered",
+  "evidenceLocator": "invented/checkpoint.md"
+}
 ```
-git clone https://github.com/codebyben001/docket.git
-cd docket
-node docket.mjs demo
-node --test test/*.test.mjs
-```
 
-## Expect
+An exported choice is a report only.
 
-- cart stays off the inbox
-- ranked inbox is migration, missing-price, receipt-copy
-- migration keeps one production decision after twelve chat turns
-- the recorded choice is hold
-- after the choice the inbox is missing-price, receipt-copy
+The new skill never starts this repository, uploads the person's work here, or requires this checkout.
 
 ## Stop
 
+- Do not solicit a second source of truth for a decision already made on a thread.
 - Do not treat chat turns as extra production decisions.
 - Do not merge or deploy.
 - Do not report a live-model score.
 - No live model was scored.
+- Skills deliver instructions and bundled static resources. They do not install a CLI, provision a Worker or run a checkout.
 
 Source: https://github.com/codebyben001/docket
+Install: https://codebyben.dev/plugin
 Board: https://codebyben.dev/docs/docket
 Walkthrough: https://codebyben.dev/docket
+Agent page: https://codebyben.dev/agents/docket
