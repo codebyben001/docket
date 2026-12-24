@@ -606,7 +606,7 @@ test("consumed reopen retry does not merge and expectedRevision is a strict inte
     assert.equal(after.progress, before.progress);
     assert.equal(after.updated, before.updated);
     assert.equal(after.chatTurns, before.chatTurns);
-    for (const bad of [true, [1], "01", "1.5", 1.2]) {
+    for (const bad of [true, [1], "01", "1.5", 1.2, "1"]) {
       assert.throws(
         () =>
           putArtifact(dir, {
@@ -619,6 +619,69 @@ test("consumed reopen retry does not merge and expectedRevision is a strict inte
         /strict integer/,
       );
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("numeric-string and alias expectedRevision are rejected before mutation", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    choose(dir, "migration", "hold", "The checkpoint is still stale.", SAMPLE_NOW);
+    const before = readFileSync(join(dir, "migration.md"), "utf8");
+    for (const payload of [
+      { expectedRevision: "1" },
+      { expected_revision: 1 },
+      { priorRevision: 1 },
+    ]) {
+      const result = cliPut(dir, {
+        ...migrationUpdate,
+        question: "May this rewritten schema move to production?",
+        reopen: true,
+        reopenId: "op-2",
+        updated: "2026-01-08T11:00:00Z",
+        progress: "Rewrite waiting.",
+        ...payload,
+      });
+      assert.notEqual(result.status, 0);
+      assert.equal(readFileSync(join(dir, "migration.md"), "utf8"), before);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("planted FIFO cannot hang show inbox put or choose", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    const sibling = readFileSync(join(dir, "missing-price.md"), "utf8");
+    const path = join(dir, "migration.md");
+    rmSync(path);
+    const fifo = spawnSync("mkfifo", [path], { encoding: "utf8" });
+    assert.equal(fifo.status, 0, fifo.stderr);
+    for (const args of [
+      ["show", "migration", "--dir", dir],
+      ["inbox", "--dir", dir],
+      ["choose", "migration", "hold", "--dir", dir],
+    ]) {
+      const result = spawnSync(process.execPath, [CLI, ...args], {
+        encoding: "utf8",
+        timeout: 1500,
+      });
+      assert.equal(result.error, undefined, result.error && result.error.message);
+      assert.notEqual(result.status, 0);
+    }
+    writeFileSync(join(dir, "in.json"), JSON.stringify(migrationSeed()));
+    const putMigration = spawnSync(
+      process.execPath,
+      [CLI, "put", "--dir", dir, "--file", join(dir, "in.json")],
+      { encoding: "utf8", timeout: 1500 },
+    );
+    assert.equal(putMigration.error, undefined, putMigration.error && putMigration.error.message);
+    assert.notEqual(putMigration.status, 0);
+    assert.equal(readFileSync(join(dir, "missing-price.md"), "utf8"), sibling);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

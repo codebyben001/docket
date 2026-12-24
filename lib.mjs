@@ -343,7 +343,7 @@ function assertIdentity(path, artifact) {
 }
 
 function readRegular(path) {
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   let fd;
   try {
     fd = openSync(path, flags);
@@ -459,18 +459,12 @@ function incomingReopenId(input) {
 }
 
 function incomingExpectedRevision(input) {
-  const value = input.expectedRevision ?? input.expected_revision ?? input.priorRevision;
-  if (value == null || value === "") return null;
-  if (typeof value === "number") {
-    if (!Number.isInteger(value) || value < 1) {
-      throw new Error("expectedRevision must be a strict integer.");
-    }
-    return value;
+  if (!Object.hasOwn(input, "expectedRevision") || input.expectedRevision == null) return null;
+  const value = input.expectedRevision;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    throw new Error("expectedRevision must be a strict integer.");
   }
-  if (typeof value === "string" && /^[1-9][0-9]*$/.test(value)) {
-    return Number(value);
-  }
-  throw new Error("expectedRevision must be a strict integer.");
+  return value;
 }
 
 function consumedOps(existing) {
