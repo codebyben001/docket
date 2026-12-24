@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -173,6 +173,7 @@ test("twelve turns, hold replay and a changed question stay on one artifact", ()
       question: "May this rewritten schema move to production?",
       reopen: true,
       reopenId: "reopen-schema-1",
+      expectedRevision: 1,
       updated: "2026-01-08T11:00:00Z",
     });
     assert.equal(reopened.status, "open");
@@ -220,6 +221,7 @@ test("explicit reopen keeps the question ranked with earlier fields", () => {
       question: "May this rewritten schema move to production?",
       reopen: true,
       reopenId: "reopen-schema-1",
+      expectedRevision: held.revision,
       updated: "2026-01-08T11:00:00Z",
     });
     assert.equal(reopened.status, "open");
@@ -267,6 +269,7 @@ test("cli finish reopen retry replay and hold history stay on one question", () 
       question: "May this rewritten schema move to production?",
       reopen: true,
       reopenId: "reopen-schema-1",
+      expectedRevision: 1,
       updated: "2026-01-08T11:00:00Z",
       progress: "Rewrite waiting.",
     };
@@ -415,6 +418,133 @@ test("malformed or out-of-scope thread ids still fail", () => {
       assert.throws(() => assertThread(thread), /Thread id/);
       assert.throws(() => putArtifact(dir, { ...migrationSeed(), thread }), /Thread id|Missing thread/);
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("pending reopen stays pinned across an ordinary same-question observation", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    choose(dir, "migration", "hold", "The checkpoint is still stale.", SAMPLE_NOW);
+    const reopened = putArtifact(dir, {
+      ...migrationUpdate,
+      question: "May this rewritten schema move to production?",
+      reopen: true,
+      reopenId: "op-2",
+      expectedRevision: 1,
+      updated: "2026-01-08T11:00:00Z",
+      progress: "Rewrite waiting.",
+    });
+    assert.equal(reopened.needsPerson, true);
+    const observed = putArtifact(dir, {
+      thread: "migration",
+      kind: "production",
+      question: "May this rewritten schema move to production?",
+      needsPerson: false,
+      progress: "Still waiting after observation.",
+      updated: "2026-01-08T11:05:00Z",
+    });
+    assert.equal(observed.status, "open");
+    assert.equal(observed.needsPerson, true);
+    assert.equal(observed.question, "May this rewritten schema move to production?");
+    assert.deepEqual(
+      rankInbox(listArtifacts(dir)).map((item) => item.thread),
+      ["migration", "missing-price", "receipt-copy"],
+    );
+    const chosen = choose(dir, "migration", "hold", "Rewrite still blocked.", SAMPLE_NOW);
+    assert.equal(chosen.choice, "hold");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("consumed reopen ids stay rejected across later cycles", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    choose(dir, "migration", "hold", "The checkpoint is still stale.", SAMPLE_NOW);
+    putArtifact(dir, {
+      ...migrationUpdate,
+      question: "May this rewritten schema move to production?",
+      reopen: true,
+      reopenId: "op-2",
+      expectedRevision: 1,
+      updated: "2026-01-08T11:00:00Z",
+      progress: "Rewrite waiting.",
+    });
+    choose(dir, "migration", "hold", "Rewrite still blocked.", SAMPLE_NOW);
+    putArtifact(dir, {
+      ...migrationUpdate,
+      question: "May this third schema move to production?",
+      reopen: true,
+      reopenId: "op-3",
+      expectedRevision: 2,
+      updated: "2026-01-08T12:00:00Z",
+      progress: "Third rewrite waiting.",
+    });
+    const held = choose(dir, "migration", "hold", "Third still blocked.", SAMPLE_NOW);
+    assert.equal(held.question, "May this third schema move to production?");
+    assert.equal(held.revision, 3);
+    assert.throws(
+      () =>
+        putArtifact(dir, {
+          ...migrationUpdate,
+          question: "May this rewritten schema move to production?",
+          reopen: true,
+          reopenId: "op-2",
+          expectedRevision: 3,
+          updated: "2026-01-08T12:20:00Z",
+          progress: "Replay of old op-2.",
+        }),
+      /consumed reopen id|stale reopen/i,
+    );
+    const unchanged = readArtifact(dir, "migration");
+    assert.equal(unchanged.status, "answered");
+    assert.equal(unchanged.choice, "hold");
+    assert.equal(unchanged.question, "May this third schema move to production?");
+    assert.equal(unchanged.revision, 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("atomic write uses exclusive random temps and rejects symlink artifacts", () => {
+  const dir = tempDir();
+  try {
+    putArtifact(dir, migrationSeed());
+    const path = join(dir, "migration.md");
+    const prior = readFileSync(path, "utf8");
+    const outside = join(dir, "outside.txt");
+    writeFileSync(outside, "OUTSIDE BYTES\n");
+    const frozen = 1_700_000_000_000;
+    const realNow = Date.now;
+    Date.now = () => frozen;
+    const planted = `${path}.${process.pid}.${frozen}.tmp`;
+    symlinkSync(outside, planted);
+    try {
+      putArtifact(dir, {
+        ...migrationSeed(),
+        progress: "Updated progress.",
+        updated: "2026-01-08T09:50:00Z",
+      });
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(readFileSync(outside, "utf8"), "OUTSIDE BYTES\n");
+    const after = readFileSync(path, "utf8");
+    assert.notEqual(after, "OUTSIDE BYTES\n");
+    assert.match(after, /Updated progress/);
+    const alias = join(dir, "alias.md");
+    symlinkSync(path, alias);
+    assert.throws(() => readArtifact(dir, "alias"), /regular file|symlink|ENOENT|Thread id/);
+    rmSync(path);
+    symlinkSync(outside, path);
+    assert.throws(() => readArtifact(dir, "migration"), /regular file|symlink/);
+    assert.equal(readFileSync(outside, "utf8"), "OUTSIDE BYTES\n");
+    assert.equal(lstatSync(path).isSymbolicLink(), true);
+    assert.equal(prior.includes("migration"), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

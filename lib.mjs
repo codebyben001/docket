@@ -1,6 +1,9 @@
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
+  constants,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -31,6 +34,7 @@ const FRONT_KEYS = new Set([
   "note",
   "revision",
   "reopen_id",
+  "reopen_ops",
   "progress",
   "history",
 ]);
@@ -147,6 +151,7 @@ export function parseArtifact(text) {
   const noteRaw = fields.note == null ? "" : asText(decodeScalar(fields.note));
   const revisionRaw = fields.revision == null || fields.revision === "" ? 1 : Number(decodeScalar(fields.revision));
   const reopenRaw = fields.reopen_id == null ? "" : asText(decodeScalar(fields.reopen_id));
+  const reopenOps = parseReopenOps(fields.reopen_ops, reopenRaw);
   return normalize({
     thread: asText(decodeScalar(fields.thread)),
     title: asText(decodeScalar(fields.title)),
@@ -165,7 +170,17 @@ export function parseArtifact(text) {
     history: parseHistory(fields, body),
     revision: revisionRaw,
     reopenId: reopenRaw || null,
+    reopenOps,
   });
+}
+
+function parseReopenOps(raw, reopenId) {
+  if (raw == null || raw === "") {
+    return reopenId ? [reopenId] : [];
+  }
+  const decoded = decodeScalar(raw);
+  if (!Array.isArray(decoded)) throw new Error("Reopen ops must be a list.");
+  return decoded.map((item) => String(item).trim()).filter(Boolean);
 }
 
 export function normalize(input) {
@@ -198,6 +213,15 @@ export function normalize(input) {
   if (reopenId && !REOPEN_ID.test(reopenId)) {
     throw new Error("Reopen id must be a short token.");
   }
+  const reopenOps = Array.isArray(input.reopenOps)
+    ? input.reopenOps.map((item) => String(item).trim()).filter(Boolean)
+    : reopenId
+      ? [reopenId]
+      : [];
+  for (const op of reopenOps) {
+    if (!REOPEN_ID.test(op)) throw new Error("Reopen id must be a short token.");
+  }
+  if (reopenId && !reopenOps.includes(reopenId)) reopenOps.push(reopenId);
   const artifact = {
     thread: input.thread,
     title: required(input.title, "title"),
@@ -216,6 +240,7 @@ export function normalize(input) {
     history: Array.isArray(input.history) ? input.history.map(String) : [],
     revision,
     reopenId,
+    reopenOps,
   };
   if (artifact.status === "answered") {
     if (!artifact.choice) throw new Error("An answered artifact needs a recorded choice.");
@@ -252,6 +277,7 @@ choice: ${encodeScalar(artifact.choice ?? "")}
 note: ${encodeScalar(artifact.note ?? "")}
 revision: ${encodeScalar(artifact.revision)}
 reopen_id: ${encodeScalar(artifact.reopenId ?? "")}
+reopen_ops: ${encodeScalar(artifact.reopenOps)}
 progress: ${encodeScalar(artifact.progress)}
 history: ${encodeScalar(artifact.history)}
 ---
@@ -272,15 +298,37 @@ export function artifactPath(dir, thread) {
   return join(dir, `${thread}.md`);
 }
 
+function assertRegularFile(path) {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error("Artifact must be a regular file.");
+  }
+}
+
+function readRegular(path) {
+  assertRegularFile(path);
+  return readFileSync(path, "utf8");
+}
+
 export function readArtifact(dir, thread) {
-  return parseArtifact(readFileSync(artifactPath(dir, thread), "utf8"));
+  return parseArtifact(readRegular(artifactPath(dir, thread)));
 }
 
 function atomicWrite(path, text) {
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  const fd = openSync(tmp, "w");
   try {
-    writeSync(fd, text);
+    assertRegularFile(path);
+  } catch (error) {
+    if (!error || error.code !== "ENOENT") throw error;
+  }
+  const tmp = `${path}.${randomBytes(16).toString("hex")}.tmp`;
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  const fd = openSync(tmp, flags, 0o600);
+  try {
+    const buf = Buffer.from(text);
+    let offset = 0;
+    while (offset < buf.length) {
+      offset += writeSync(fd, buf, offset, buf.length - offset);
+    }
     fsyncSync(fd);
   } catch (error) {
     closeSync(fd);
@@ -307,7 +355,7 @@ export function writeArtifact(dir, artifact) {
   const next = normalize(artifact);
   const path = artifactPath(dir, next.thread);
   try {
-    parseArtifact(readFileSync(path, "utf8"));
+    parseArtifact(readRegular(path));
   } catch (error) {
     if (!error || error.code !== "ENOENT") throw error;
   }
@@ -325,7 +373,7 @@ export function listArtifacts(dir) {
   }
   return names
     .filter((name) => name.endsWith(".md"))
-    .map((name) => parseArtifact(readFileSync(join(dir, name), "utf8")))
+    .map((name) => parseArtifact(readRegular(join(dir, name))))
     .sort((left, right) => left.thread.localeCompare(right.thread));
 }
 
@@ -346,6 +394,18 @@ function incomingText(value, fallback) {
 function incomingReopenId(input) {
   const value = input.reopenId ?? input.reopen_id;
   return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+function incomingExpectedRevision(input) {
+  const value = input.expectedRevision ?? input.expected_revision ?? input.priorRevision;
+  if (value == null || value === "") return null;
+  const revision = Number(value);
+  return Number.isInteger(revision) ? revision : Number.NaN;
+}
+
+function consumedOps(existing) {
+  if (Array.isArray(existing.reopenOps) && existing.reopenOps.length > 0) return existing.reopenOps;
+  return existing.reopenId ? [existing.reopenId] : [];
 }
 
 function readExisting(dir, thread) {
@@ -397,6 +457,7 @@ export function putArtifact(dir, input) {
       note: null,
       revision: 1,
       reopenId: null,
+      reopenOps: [],
       history,
     });
   }
@@ -415,12 +476,18 @@ export function putArtifact(dir, input) {
         kind: existing.kind,
         revision: existing.revision,
         reopenId: existing.reopenId,
+        reopenOps: consumedOps(existing),
       });
     }
     if (!reopen) throw new Error("A changed question needs reopen: true.");
     if (!reopenId) throw new Error("A reopen needs a reopen id.");
-    if (existing.reopenId && existing.reopenId === reopenId) {
-      throw new Error("A stale reopen id cannot open a new question.");
+    const expectedRevision = incomingExpectedRevision(input);
+    if (expectedRevision == null) throw new Error("A reopen needs the expected prior revision.");
+    if (expectedRevision !== existing.revision) {
+      throw new Error("A stale reopen cannot skip the current revision.");
+    }
+    if (consumedOps(existing).includes(reopenId)) {
+      throw new Error("A consumed reopen id cannot open a new question.");
     }
     history.push(
       `${incomingText(input.updated, existing.updated)} prior question: ${existing.question}; prior answer: ${existing.choice}; prior note: ${existing.note ?? ""}; prior evidence: ${existing.progress}`,
@@ -443,6 +510,7 @@ export function putArtifact(dir, input) {
       needsPerson: true,
       revision: existing.revision + 1,
       reopenId,
+      reopenOps: [...consumedOps(existing), reopenId],
       history,
     });
   }
@@ -459,6 +527,7 @@ export function putArtifact(dir, input) {
         kind: existing.kind,
         revision: existing.revision,
         reopenId: existing.reopenId,
+        reopenOps: consumedOps(existing),
       });
     }
     throw new Error("A repeated or stale reopen cannot replace the open question.");
@@ -473,11 +542,12 @@ export function putArtifact(dir, input) {
     status: "open",
     choice: null,
     note: null,
-    needsPerson: input.needsPerson ?? existing.needsPerson,
+    needsPerson: existing.reopenId ? true : (input.needsPerson ?? existing.needsPerson),
     question: existing.question,
     kind: existing.kind,
     revision: existing.revision,
     reopenId: existing.reopenId,
+    reopenOps: consumedOps(existing),
   });
 }
 
