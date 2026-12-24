@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { assertThread, choose, listArtifacts, parseArtifact, putArtifact, rankInbox, readArtifact } from "../lib.mjs";
 import { runDemo } from "../docket.mjs";
 import { SAMPLE_NOW, migrationUpdate, seed } from "../sample.mjs";
+
+const CLI = fileURLToPath(new URL("../docket.mjs", import.meta.url));
 
 function tempDir() {
   return mkdtempSync(join(tmpdir(), "docket-test-"));
@@ -13,6 +17,23 @@ function tempDir() {
 
 function migrationSeed() {
   return seed.find((item) => item.thread === "migration");
+}
+
+function runCli(args) {
+  return spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+}
+
+function cliPut(dir, input) {
+  const file = join(dir, "in.json");
+  writeFileSync(file, JSON.stringify(input));
+  return runCli(["put", "--dir", dir, "--file", file]);
+}
+
+function seedCli(dir) {
+  for (const artifact of seed) {
+    const result = cliPut(dir, artifact);
+    assert.equal(result.status, 0, result.stderr);
+  }
 }
 
 test("demo ranks only person decisions and records the production hold", () => {
@@ -151,16 +172,20 @@ test("twelve turns, hold replay and a changed question stay on one artifact", ()
       ...migrationUpdate,
       question: "May this rewritten schema move to production?",
       reopen: true,
+      reopenId: "reopen-schema-1",
+      expectedRevision: 1,
       updated: "2026-01-08T11:00:00Z",
     });
     assert.equal(reopened.status, "open");
     assert.equal(reopened.choice, null);
+    assert.equal(reopened.needsPerson, true);
     assert.equal(reopened.question, "May this rewritten schema move to production?");
     assert.equal(
       reopened.history.some(
         (line) =>
           line.includes("prior question: May this database change move to production?") &&
           line.includes("prior answer: hold") &&
+          line.includes("prior note: The checkpoint is still stale.") &&
           line.includes("prior evidence:"),
       ),
       true,
@@ -185,6 +210,207 @@ test("twelve turns, hold replay and a changed question stay on one artifact", ()
   }
 });
 
+test("explicit reopen keeps the question ranked with earlier fields", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    const held = choose(dir, "migration", "hold", "The checkpoint is still stale.", SAMPLE_NOW);
+    assert.equal(held.needsPerson, false);
+    const reopened = putArtifact(dir, {
+      ...held,
+      question: "May this rewritten schema move to production?",
+      reopen: true,
+      reopenId: "reopen-schema-1",
+      expectedRevision: held.revision,
+      updated: "2026-01-08T11:00:00Z",
+    });
+    assert.equal(reopened.status, "open");
+    assert.equal(reopened.needsPerson, true);
+    assert.equal(reopened.question, "May this rewritten schema move to production?");
+    assert.equal(reopened.choice, null);
+    assert.equal(
+      reopened.history.some(
+        (line) =>
+          line.includes(`prior question: ${held.question}`) &&
+          line.includes(`prior answer: ${held.choice}`) &&
+          line.includes(`prior note: ${held.note}`) &&
+          line.includes(`prior evidence: ${held.progress}`),
+      ),
+      true,
+    );
+    assert.deepEqual(
+      rankInbox(listArtifacts(dir)).map((item) => item.thread),
+      ["migration", "missing-price", "receipt-copy"],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cli finish reopen retry replay and hold history stay on one question", () => {
+  const dir = tempDir();
+  try {
+    seedCli(dir);
+    const finished = runCli([
+      "choose",
+      "migration",
+      "hold",
+      "--dir",
+      dir,
+      "--note",
+      "The checkpoint is still stale.",
+    ]);
+    assert.equal(finished.status, 0, finished.stderr);
+    const heldShow = runCli(["show", "migration", "--dir", dir]);
+    assert.equal(heldShow.status, 0, heldShow.stderr);
+    assert.match(heldShow.stdout, /choice: hold/);
+    const reopen = {
+      ...readArtifact(dir, "migration"),
+      question: "May this rewritten schema move to production?",
+      reopen: true,
+      reopenId: "reopen-schema-1",
+      expectedRevision: 1,
+      updated: "2026-01-08T11:00:00Z",
+      progress: "Rewrite waiting.",
+    };
+    assert.equal(cliPut(dir, reopen).status, 0);
+    const afterReopen = runCli(["show", "migration", "--dir", dir]);
+    assert.match(afterReopen.stdout, /May this rewritten schema move to production\?/);
+    assert.match(afterReopen.stdout, /choice: open/);
+    assert.match(runCli(["inbox", "--dir", dir]).stdout, /migration/);
+    const diskAfterReopen = readFileSync(join(dir, "migration.md"), "utf8");
+    assert.match(diskAfterReopen, /prior note: The checkpoint is still stale/);
+    assert.equal(cliPut(dir, { ...reopen, needsPerson: false, expectedRevision: 2 }).status, 0);
+    const afterRetry = runCli(["show", "migration", "--dir", dir]);
+    assert.match(afterRetry.stdout, /May this rewritten schema move to production\?/);
+    assert.match(runCli(["inbox", "--dir", dir]).stdout, /migration/);
+    const replay = cliPut(dir, {
+      ...migrationUpdate,
+      needsPerson: false,
+      status: "answered",
+      choice: "hold",
+      note: "The checkpoint is still stale.",
+    });
+    assert.notEqual(replay.status, 0);
+    const afterReplay = runCli(["show", "migration", "--dir", dir]);
+    assert.match(afterReplay.stdout, /May this rewritten schema move to production\?/);
+    assert.match(runCli(["inbox", "--dir", dir]).stdout, /migration/);
+    const heldQ2 = runCli([
+      "choose",
+      "migration",
+      "hold",
+      "--dir",
+      dir,
+      "--note",
+      "Rewrite still blocked.",
+    ]);
+    assert.equal(heldQ2.status, 0, heldQ2.stderr);
+    const retryHold = cliPut(dir, reopen);
+    assert.notEqual(retryHold.status, 0);
+    const afterHold = runCli(["show", "migration", "--dir", dir]);
+    assert.match(afterHold.stdout, /choice: hold/);
+    assert.match(afterHold.stdout, /Rewrite still blocked/);
+    assert.doesNotMatch(runCli(["inbox", "--dir", dir]).stdout, /migration/);
+    const disk = readFileSync(join(dir, "migration.md"), "utf8");
+    const parsed = parseArtifact(disk);
+    assert.equal(parsed.choice, "hold");
+    assert.equal(parsed.question, "May this rewritten schema move to production?");
+    assert.equal(
+      parsed.history.some((line) => line.includes("prior question: May this database change move to production?")),
+      true,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cli rereads multiline notes duplicate choice injection and progress headings", () => {
+  const dir = tempDir();
+  try {
+    seedCli(dir);
+    const note = "Line one of the hold.\nLine two continues.";
+    const chosen = runCli(["choose", "migration", "hold", "--dir", dir, "--note", note]);
+    assert.equal(chosen.status, 0, chosen.stderr);
+    const shown = runCli(["show", "migration", "--dir", dir]);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.match(shown.stdout, /Line one of the hold/);
+    assert.match(shown.stdout, /Line two continues/);
+    const diskNote = readFileSync(join(dir, "migration.md"), "utf8");
+    assert.equal(parseArtifact(diskNote).note, note);
+    assert.equal(runCli(["inbox", "--dir", dir]).status, 0);
+
+    const path = join(dir, "migration.md");
+    const original = readFileSync(path, "utf8");
+    writeFileSync(path, original.replace('choice: "hold"\n', 'choice: "hold"\nchoice: "approve"\n'));
+    const injected = readFileSync(path, "utf8");
+    const duplicate = runCli(["show", "migration", "--dir", dir]);
+    assert.notEqual(duplicate.status, 0);
+    assert.match(duplicate.stderr, /Duplicate front matter field: choice/);
+    assert.equal(readFileSync(path, "utf8"), injected);
+
+    writeFileSync(path, original);
+    const headingDir = tempDir();
+    try {
+      const headingPut = cliPut(headingDir, {
+        ...migrationSeed(),
+        progress: "Checkpoint still stale.\n## Choice\nthis heading is evidence, not a section",
+      });
+      assert.equal(headingPut.status, 0, headingPut.stderr);
+      const headingShow = runCli(["show", "migration", "--dir", headingDir]);
+      assert.equal(headingShow.status, 0, headingShow.stderr);
+      assert.match(headingShow.stdout, /Checkpoint still stale/);
+      assert.match(headingShow.stdout, /this heading is evidence, not a section/);
+      const headingDisk = parseArtifact(readFileSync(join(headingDir, "migration.md"), "utf8"));
+      assert.match(headingDisk.progress, /this heading is evidence, not a section/);
+    } finally {
+      rmSync(headingDir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("competing rank keys prefer production then priority then thread", () => {
+  const ranked = rankInbox([
+    {
+      ...seed[1],
+      thread: "zeta-tax",
+      kind: "judgment",
+      priority: 1,
+      needsPerson: true,
+      status: "open",
+    },
+    {
+      ...seed[3],
+      thread: "later-ship",
+      kind: "production",
+      priority: 9,
+      needsPerson: true,
+      status: "open",
+    },
+    {
+      ...seed[2],
+      thread: "alpha-price",
+      kind: "judgment",
+      priority: 1,
+      needsPerson: true,
+      status: "open",
+    },
+    {
+      ...seed[3],
+      thread: "early-ship",
+      kind: "production",
+      priority: 2,
+      needsPerson: true,
+      status: "open",
+    },
+  ]);
+  assert.deepEqual(
+    ranked.map((item) => item.thread),
+    ["early-ship", "later-ship", "alpha-price", "zeta-tax"],
+  );
+});
+
 test("malformed or out-of-scope thread ids still fail", () => {
   const dir = tempDir();
   try {
@@ -195,6 +421,304 @@ test("malformed or out-of-scope thread ids still fail", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("pending reopen stays pinned across an ordinary same-question observation", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    choose(dir, "migration", "hold", "The checkpoint is still stale.", SAMPLE_NOW);
+    const reopened = putArtifact(dir, {
+      ...migrationUpdate,
+      question: "May this rewritten schema move to production?",
+      reopen: true,
+      reopenId: "op-2",
+      expectedRevision: 1,
+      updated: "2026-01-08T11:00:00Z",
+      progress: "Rewrite waiting.",
+    });
+    assert.equal(reopened.needsPerson, true);
+    const observed = putArtifact(dir, {
+      thread: "migration",
+      kind: "production",
+      question: "May this rewritten schema move to production?",
+      needsPerson: false,
+      progress: "Still waiting after observation.",
+      updated: "2026-01-08T11:05:00Z",
+    });
+    assert.equal(observed.status, "open");
+    assert.equal(observed.needsPerson, true);
+    assert.equal(observed.question, "May this rewritten schema move to production?");
+    assert.deepEqual(
+      rankInbox(listArtifacts(dir)).map((item) => item.thread),
+      ["migration", "missing-price", "receipt-copy"],
+    );
+    const chosen = choose(dir, "migration", "hold", "Rewrite still blocked.", SAMPLE_NOW);
+    assert.equal(chosen.choice, "hold");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("consumed reopen ids stay rejected across later cycles", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    choose(dir, "migration", "hold", "The checkpoint is still stale.", SAMPLE_NOW);
+    putArtifact(dir, {
+      ...migrationUpdate,
+      question: "May this rewritten schema move to production?",
+      reopen: true,
+      reopenId: "op-2",
+      expectedRevision: 1,
+      updated: "2026-01-08T11:00:00Z",
+      progress: "Rewrite waiting.",
+    });
+    choose(dir, "migration", "hold", "Rewrite still blocked.", SAMPLE_NOW);
+    putArtifact(dir, {
+      ...migrationUpdate,
+      question: "May this third schema move to production?",
+      reopen: true,
+      reopenId: "op-3",
+      expectedRevision: 2,
+      updated: "2026-01-08T12:00:00Z",
+      progress: "Third rewrite waiting.",
+    });
+    const held = choose(dir, "migration", "hold", "Third still blocked.", SAMPLE_NOW);
+    assert.equal(held.question, "May this third schema move to production?");
+    assert.equal(held.revision, 3);
+    assert.throws(
+      () =>
+        putArtifact(dir, {
+          ...migrationUpdate,
+          question: "May this rewritten schema move to production?",
+          reopen: true,
+          reopenId: "op-2",
+          expectedRevision: 3,
+          updated: "2026-01-08T12:20:00Z",
+          progress: "Replay of old op-2.",
+        }),
+      /consumed reopen id|stale reopen/i,
+    );
+    const unchanged = readArtifact(dir, "migration");
+    assert.equal(unchanged.status, "answered");
+    assert.equal(unchanged.choice, "hold");
+    assert.equal(unchanged.question, "May this third schema move to production?");
+    assert.equal(unchanged.revision, 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("atomic write uses exclusive random temps and rejects symlink artifacts", () => {
+  const dir = tempDir();
+  try {
+    putArtifact(dir, migrationSeed());
+    const path = join(dir, "migration.md");
+    const prior = readFileSync(path, "utf8");
+    const outside = join(dir, "outside.txt");
+    writeFileSync(outside, "OUTSIDE BYTES\n");
+    const frozen = 1_700_000_000_000;
+    const realNow = Date.now;
+    Date.now = () => frozen;
+    const planted = `${path}.${process.pid}.${frozen}.tmp`;
+    symlinkSync(outside, planted);
+    try {
+      putArtifact(dir, {
+        ...migrationSeed(),
+        progress: "Updated progress.",
+        updated: "2026-01-08T09:50:00Z",
+      });
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(readFileSync(outside, "utf8"), "OUTSIDE BYTES\n");
+    const after = readFileSync(path, "utf8");
+    assert.notEqual(after, "OUTSIDE BYTES\n");
+    assert.match(after, /Updated progress/);
+    const alias = join(dir, "alias.md");
+    symlinkSync(path, alias);
+    assert.throws(() => readArtifact(dir, "alias"), /regular file|symlink|ENOENT|Thread id/);
+    rmSync(path);
+    symlinkSync(outside, path);
+    assert.throws(() => readArtifact(dir, "migration"), /regular file|symlink/);
+    assert.equal(readFileSync(outside, "utf8"), "OUTSIDE BYTES\n");
+    assert.equal(lstatSync(path).isSymbolicLink(), true);
+    assert.equal(prior.includes("migration"), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("filename stem and embedded thread must match on read put and list", () => {
+  const dir = tempDir();
+  try {
+    putArtifact(dir, migrationSeed());
+    const original = readFileSync(join(dir, "migration.md"), "utf8");
+    writeFileSync(join(dir, "wrong.md"), original);
+    const put = cliPut(dir, {
+      ...migrationSeed(),
+      thread: "wrong",
+      progress: "Hijacked.",
+      updated: "2026-01-08T09:55:00Z",
+    });
+    assert.notEqual(put.status, 0);
+    assert.equal(readFileSync(join(dir, "migration.md"), "utf8"), original);
+    assert.throws(() => readArtifact(dir, "wrong"), /thread does not match|filename/);
+    assert.throws(() => listArtifacts(dir), /thread does not match|filename/);
+    assert.notEqual(runCli(["show", "wrong", "--dir", dir]).status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("consumed reopen retry does not merge and expectedRevision is a strict integer", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    choose(dir, "migration", "hold", "The checkpoint is still stale.", SAMPLE_NOW);
+    putArtifact(dir, {
+      ...migrationUpdate,
+      question: "May this rewritten schema move to production?",
+      reopen: true,
+      reopenId: "op-2",
+      expectedRevision: 1,
+      updated: "2026-01-08T11:00:00Z",
+      progress: "Rewrite waiting.",
+      chatTurns: 12,
+    });
+    const before = readArtifact(dir, "migration");
+    assert.throws(
+      () =>
+        putArtifact(dir, {
+          ...migrationUpdate,
+          question: "May this rewritten schema move to production?",
+          reopen: true,
+          reopenId: "op-2",
+          expectedRevision: 99,
+          updated: "2026-01-08T09:00:00Z",
+          progress: "Rewound progress.",
+          chatTurns: 1,
+        }),
+      /consumed reopen id|expected prior revision|strict integer/,
+    );
+    const after = readArtifact(dir, "migration");
+    assert.equal(after.progress, before.progress);
+    assert.equal(after.updated, before.updated);
+    assert.equal(after.chatTurns, before.chatTurns);
+    for (const bad of [true, [1], "01", "1.5", 1.2, "1"]) {
+      assert.throws(
+        () =>
+          putArtifact(dir, {
+            ...migrationUpdate,
+            question: "May this rewritten schema move to production?",
+            reopen: true,
+            reopenId: "op-2",
+            expectedRevision: bad,
+          }),
+        /strict integer/,
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("numeric-string and alias expectedRevision are rejected before mutation", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    choose(dir, "migration", "hold", "The checkpoint is still stale.", SAMPLE_NOW);
+    const before = readFileSync(join(dir, "migration.md"), "utf8");
+    for (const payload of [
+      { expectedRevision: "1" },
+      { expected_revision: 1 },
+      { priorRevision: 1 },
+    ]) {
+      const result = cliPut(dir, {
+        ...migrationUpdate,
+        question: "May this rewritten schema move to production?",
+        reopen: true,
+        reopenId: "op-2",
+        updated: "2026-01-08T11:00:00Z",
+        progress: "Rewrite waiting.",
+        ...payload,
+      });
+      assert.notEqual(result.status, 0);
+      assert.equal(readFileSync(join(dir, "migration.md"), "utf8"), before);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("planted FIFO cannot hang show inbox put or choose", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    const sibling = readFileSync(join(dir, "missing-price.md"), "utf8");
+    const path = join(dir, "migration.md");
+    rmSync(path);
+    const fifo = spawnSync("mkfifo", [path], { encoding: "utf8" });
+    assert.equal(fifo.status, 0, fifo.stderr);
+    for (const args of [
+      ["show", "migration", "--dir", dir],
+      ["inbox", "--dir", dir],
+      ["choose", "migration", "hold", "--dir", dir],
+    ]) {
+      const result = spawnSync(process.execPath, [CLI, ...args], {
+        encoding: "utf8",
+        timeout: 1500,
+      });
+      assert.equal(result.error, undefined, result.error && result.error.message);
+      assert.notEqual(result.status, 0);
+    }
+    writeFileSync(join(dir, "in.json"), JSON.stringify(migrationSeed()));
+    const putMigration = spawnSync(
+      process.execPath,
+      [CLI, "put", "--dir", dir, "--file", join(dir, "in.json")],
+      { encoding: "utf8", timeout: 1500 },
+    );
+    assert.equal(putMigration.error, undefined, putMigration.error && putMigration.error.message);
+    assert.notEqual(putMigration.status, 0);
+    assert.equal(readFileSync(join(dir, "missing-price.md"), "utf8"), sibling);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy history parser keeps progress before the final History section", () => {
+  const text = `---
+thread: migration
+title: May this database change ship?
+kind: production
+needs_person: true
+priority: 1
+status: open
+question: May this database change move to production?
+recommended: hold
+choices: hold, approve
+chat_turns: 3
+updated: 2026-01-08T09:40:00Z
+choice:
+note:
+---
+
+## Progress
+Checkpoint still stale.
+## History
+this heading is evidence inside progress
+
+## Choice
+Open. A person still decides.
+
+## History
+- 2026-01-08T09:40:00Z artifact opened
+`;
+  const parsed = parseArtifact(text);
+  assert.match(parsed.progress, /Checkpoint still stale/);
+  assert.match(parsed.progress, /this heading is evidence inside progress/);
+  assert.deepEqual(parsed.history, ["2026-01-08T09:40:00Z artifact opened"]);
 });
 
 test("old artifacts still parse after an answered hold", () => {
