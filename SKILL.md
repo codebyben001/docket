@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 This file is a legacy pointer for existing references. The skill name and this path stay `docket`.
 
-The active product is one skill from `codebyben001/codebyben.dev`. For a new task, use Resume on the verified site install page: https://codebyben.dev/plugin. Public marketplace commands still install v1 until a separately approved release. Do not claim v2 is already live.
+The active product is one skill from `codebyben001/codebyben.dev`. For a new task, trigger Resume in the host with “What needs my decision?”. Read the guide at https://codebyben.dev/guide. New installs use CodeByBen 2.0.0. Start a fresh session and check that one CodeByBen skill is enabled. If you see an older copy, save your edits before disabling it.
 
 ## When
 
@@ -18,7 +18,7 @@ A person already chose on a thread, or a selected thread still needs a decision.
 
 Pass only the selected thread context to Resume. Never read a whole account.
 
-If Resume is present, give it that selected context. If Resume is absent, explain the site install at https://codebyben.dev/plugin.
+If Resume is present, give it that selected context. If Resume is absent, name the host trigger “What needs my decision?” and the guide at https://codebyben.dev/guide.
 
 One manual export example, with no chat text:
 
@@ -47,6 +47,7 @@ The new skill never starts this repository, uploads the person's work here, or r
 
 Source: https://github.com/codebyben001/docket
 Install: https://codebyben.dev/plugin
+Guide: https://codebyben.dev/guide
 Board: https://codebyben.dev/docs/docket
 Walkthrough: https://codebyben.dev/docket
 Agent page: https://codebyben.dev/agents/docket
