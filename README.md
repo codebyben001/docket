@@ -1,6 +1,6 @@
 # Docket
 
-The active product is one skill from `codebyben001/codebyben.dev`. For a new task, use Resume on the verified site install page: [https://codebyben.dev/plugin](https://codebyben.dev/plugin). Skills deliver instructions and bundled static resources. They do not install a CLI, provision a Worker or run a checkout. Public marketplace commands still install v1 until a separately approved release. Do not claim v2 is already live.
+The active product is one skill from `codebyben001/codebyben.dev`. For a new task, trigger Resume in the host with “What needs my decision?”. Read the guide at [https://codebyben.dev/guide](https://codebyben.dev/guide). Skills deliver instructions and bundled static resources. They do not install a CLI, provision a Worker or run a checkout. New installs use CodeByBen 2.0.0. Start a fresh session and check that one CodeByBen skill is enabled. If you see an older copy, save your edits before disabling it.
 
 This standalone `SKILL.md` stays available as a legacy pointer under the same path and name. Pass selected thread context to Resume, or explain the site install if Resume is absent. Never read a whole account. The new skill never starts this repository, uploads the person's work here, or requires this checkout.
 
@@ -47,7 +47,7 @@ node docket.mjs show migration --dir .docket
 node docket.mjs choose migration hold --dir .docket --note "The checkpoint is still stale."
 ```
 
-One markdown file per thread lives in the directory. `put` updates that file. An equivalent repeat of the same thread, kind and question keeps an answered choice. A changed question is rejected unless the local update input includes `reopen: true`. That reopen keeps the prior answer, question and evidence as a history entry and waits for a new explicit choice. `choose` writes the person's choice onto the same file. A working thread with `needsPerson` false stays off the inbox.
+One markdown file per thread lives in the directory. `put` updates that file. An equivalent repeat of the same thread, kind and question keeps an answered choice. A changed question is rejected unless the local update input includes `reopen: true` and a new `reopenId`. That reopen keeps the prior answer, question, note and evidence as a history entry and waits for a new explicit choice. A stale or repeated reopen cannot restore an earlier question or clear a later hold. `choose` writes the person's choice onto the same file. A working thread with `needsPerson` false stays off the inbox.
 
 `DOCKET_LIVE=1` exits without calling a model.
 
@@ -62,6 +62,7 @@ The sample is invented. Ranking is production first, then priority, then thread 
 Keep reachable:
 
 - https://codebyben.dev/plugin
+- https://codebyben.dev/guide
 - https://codebyben.dev/docket
 - https://codebyben.dev/docs/docket
 - https://codebyben.dev/agents/docket
