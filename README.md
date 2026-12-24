@@ -47,7 +47,7 @@ node docket.mjs show migration --dir .docket
 node docket.mjs choose migration hold --dir .docket --note "The checkpoint is still stale."
 ```
 
-One markdown file per thread lives in the directory. `put` updates that file. An equivalent repeat of the same thread, kind and question keeps an answered choice. A changed question is rejected unless the local update input includes `reopen: true` and a new `reopenId`. That reopen keeps the prior answer, question, note and evidence as a history entry and waits for a new explicit choice. A stale or repeated reopen cannot restore an earlier question or clear a later hold. `choose` writes the person's choice onto the same file. A working thread with `needsPerson` false stays off the inbox.
+One markdown file per thread lives in the directory. `put` updates that file. An equivalent repeat of the same thread, kind and question keeps an answered choice. A changed question is rejected unless the local update input includes `reopen: true`, a new `reopenId`, and `expectedRevision` matching the current revision. That reopen keeps the prior answer, question, note and evidence as a history entry and waits for a new explicit choice. A stale or repeated reopen cannot restore an earlier question or clear a later hold. `choose` writes the person's choice onto the same file. A working thread with `needsPerson` false stays off the inbox.
 
 `DOCKET_LIVE=1` exits without calling a model.
 

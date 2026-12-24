@@ -280,7 +280,7 @@ test("cli finish reopen retry replay and hold history stay on one question", () 
     assert.match(runCli(["inbox", "--dir", dir]).stdout, /migration/);
     const diskAfterReopen = readFileSync(join(dir, "migration.md"), "utf8");
     assert.match(diskAfterReopen, /prior note: The checkpoint is still stale/);
-    assert.equal(cliPut(dir, { ...reopen, needsPerson: false }).status, 0);
+    assert.equal(cliPut(dir, { ...reopen, needsPerson: false, expectedRevision: 2 }).status, 0);
     const afterRetry = runCli(["show", "migration", "--dir", dir]);
     assert.match(afterRetry.stdout, /May this rewritten schema move to production\?/);
     assert.match(runCli(["inbox", "--dir", dir]).stdout, /migration/);
@@ -548,6 +548,114 @@ test("atomic write uses exclusive random temps and rejects symlink artifacts", (
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("filename stem and embedded thread must match on read put and list", () => {
+  const dir = tempDir();
+  try {
+    putArtifact(dir, migrationSeed());
+    const original = readFileSync(join(dir, "migration.md"), "utf8");
+    writeFileSync(join(dir, "wrong.md"), original);
+    const put = cliPut(dir, {
+      ...migrationSeed(),
+      thread: "wrong",
+      progress: "Hijacked.",
+      updated: "2026-01-08T09:55:00Z",
+    });
+    assert.notEqual(put.status, 0);
+    assert.equal(readFileSync(join(dir, "migration.md"), "utf8"), original);
+    assert.throws(() => readArtifact(dir, "wrong"), /thread does not match|filename/);
+    assert.throws(() => listArtifacts(dir), /thread does not match|filename/);
+    assert.notEqual(runCli(["show", "wrong", "--dir", dir]).status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("consumed reopen retry does not merge and expectedRevision is a strict integer", () => {
+  const dir = tempDir();
+  try {
+    for (const artifact of seed) putArtifact(dir, artifact);
+    choose(dir, "migration", "hold", "The checkpoint is still stale.", SAMPLE_NOW);
+    putArtifact(dir, {
+      ...migrationUpdate,
+      question: "May this rewritten schema move to production?",
+      reopen: true,
+      reopenId: "op-2",
+      expectedRevision: 1,
+      updated: "2026-01-08T11:00:00Z",
+      progress: "Rewrite waiting.",
+      chatTurns: 12,
+    });
+    const before = readArtifact(dir, "migration");
+    assert.throws(
+      () =>
+        putArtifact(dir, {
+          ...migrationUpdate,
+          question: "May this rewritten schema move to production?",
+          reopen: true,
+          reopenId: "op-2",
+          expectedRevision: 99,
+          updated: "2026-01-08T09:00:00Z",
+          progress: "Rewound progress.",
+          chatTurns: 1,
+        }),
+      /consumed reopen id|expected prior revision|strict integer/,
+    );
+    const after = readArtifact(dir, "migration");
+    assert.equal(after.progress, before.progress);
+    assert.equal(after.updated, before.updated);
+    assert.equal(after.chatTurns, before.chatTurns);
+    for (const bad of [true, [1], "01", "1.5", 1.2]) {
+      assert.throws(
+        () =>
+          putArtifact(dir, {
+            ...migrationUpdate,
+            question: "May this rewritten schema move to production?",
+            reopen: true,
+            reopenId: "op-2",
+            expectedRevision: bad,
+          }),
+        /strict integer/,
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy history parser keeps progress before the final History section", () => {
+  const text = `---
+thread: migration
+title: May this database change ship?
+kind: production
+needs_person: true
+priority: 1
+status: open
+question: May this database change move to production?
+recommended: hold
+choices: hold, approve
+chat_turns: 3
+updated: 2026-01-08T09:40:00Z
+choice:
+note:
+---
+
+## Progress
+Checkpoint still stale.
+## History
+this heading is evidence inside progress
+
+## Choice
+Open. A person still decides.
+
+## History
+- 2026-01-08T09:40:00Z artifact opened
+`;
+  const parsed = parseArtifact(text);
+  assert.match(parsed.progress, /Checkpoint still stale/);
+  assert.match(parsed.progress, /this heading is evidence inside progress/);
+  assert.deepEqual(parsed.history, ["2026-01-08T09:40:00Z artifact opened"]);
 });
 
 test("old artifacts still parse after an answered hold", () => {

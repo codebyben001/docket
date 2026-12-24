@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -12,7 +13,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const THREAD = /^[a-z][a-z0-9-]{0,39}$/;
 const REOPEN_ID = /^[A-Za-z0-9._:-]{1,80}$/;
@@ -108,13 +109,41 @@ function sectionBody(body, name, nextNames) {
   return body.slice(contentStart, end).trim();
 }
 
+function lastHeadingIndex(body, name) {
+  const token = `## ${name}\n`;
+  if (body.startsWith(token)) {
+    const later = body.lastIndexOf(`\n${token}`);
+    return later >= 0 ? later + 1 : 0;
+  }
+  const at = body.lastIndexOf(`\n${token}`);
+  return at >= 0 ? at + 1 : -1;
+}
+
+function sectionUntil(body, name, endHeadings) {
+  const start = body.startsWith(`## ${name}\n`) ? 0 : (() => {
+    const first = body.indexOf(`\n## ${name}\n`);
+    return first >= 0 ? first + 1 : -1;
+  })();
+  if (start < 0) return "";
+  const contentStart = start + `## ${name}\n`.length;
+  let end = body.length;
+  for (const heading of endHeadings) {
+    const at = lastHeadingIndex(body, heading);
+    if (at >= contentStart && at < end) end = at;
+  }
+  return body.slice(contentStart, end).trim();
+}
+
 function parseHistory(fields, body) {
   if (fields.history != null && fields.history !== "") {
     const decoded = decodeScalar(fields.history);
     if (!Array.isArray(decoded)) throw new Error("History must be a list.");
     return decoded.map(String);
   }
-  return sectionBody(body, "History", [])
+  const start = lastHeadingIndex(body, "History");
+  if (start < 0) return [];
+  return body
+    .slice(start + "## History\n".length)
     .split("\n")
     .map((line) => line.replace(/^- /, "").trim())
     .filter(Boolean);
@@ -146,7 +175,7 @@ export function parseArtifact(text) {
   const progress =
     fields.progress != null && fields.progress !== ""
       ? asText(decodeScalar(fields.progress))
-      : sectionBody(body, "Progress", ["Choice", "History"]);
+      : sectionUntil(body, "Progress", ["Choice", "History"]);
   const choiceRaw = fields.choice == null ? "" : asText(decodeScalar(fields.choice));
   const noteRaw = fields.note == null ? "" : asText(decodeScalar(fields.note));
   const revisionRaw = fields.revision == null || fields.revision === "" ? 1 : Number(decodeScalar(fields.revision));
@@ -298,25 +327,58 @@ export function artifactPath(dir, thread) {
   return join(dir, `${thread}.md`);
 }
 
-function assertRegularFile(path) {
-  const stat = lstatSync(path);
-  if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new Error("Artifact must be a regular file.");
+function filenameThread(path) {
+  const name = basename(path);
+  if (!name.endsWith(".md")) throw new Error("Artifact filename must end with .md.");
+  const stem = name.slice(0, -3);
+  assertThread(stem);
+  return stem;
+}
+
+function assertIdentity(path, artifact) {
+  const stem = filenameThread(path);
+  if (artifact.thread !== stem) {
+    throw new Error("Artifact thread does not match the filename.");
   }
 }
 
 function readRegular(path) {
-  assertRegularFile(path);
-  return readFileSync(path, "utf8");
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(path, flags);
+  } catch (error) {
+    if (error && (error.code === "ELOOP" || error.code === "EINVAL")) {
+      throw new Error("Artifact must be a regular file.");
+    }
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error("Artifact must be a regular file.");
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readParsed(path) {
+  const artifact = parseArtifact(readRegular(path));
+  assertIdentity(path, artifact);
+  return artifact;
 }
 
 export function readArtifact(dir, thread) {
-  return parseArtifact(readRegular(artifactPath(dir, thread)));
+  assertThread(thread);
+  return readParsed(artifactPath(dir, thread));
 }
 
 function atomicWrite(path, text) {
   try {
-    assertRegularFile(path);
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error("Artifact must be a regular file.");
+    }
   } catch (error) {
     if (!error || error.code !== "ENOENT") throw error;
   }
@@ -355,7 +417,7 @@ export function writeArtifact(dir, artifact) {
   const next = normalize(artifact);
   const path = artifactPath(dir, next.thread);
   try {
-    parseArtifact(readRegular(path));
+    readParsed(path);
   } catch (error) {
     if (!error || error.code !== "ENOENT") throw error;
   }
@@ -373,7 +435,7 @@ export function listArtifacts(dir) {
   }
   return names
     .filter((name) => name.endsWith(".md"))
-    .map((name) => parseArtifact(readRegular(join(dir, name))))
+    .map((name) => readParsed(join(dir, name)))
     .sort((left, right) => left.thread.localeCompare(right.thread));
 }
 
@@ -399,8 +461,16 @@ function incomingReopenId(input) {
 function incomingExpectedRevision(input) {
   const value = input.expectedRevision ?? input.expected_revision ?? input.priorRevision;
   if (value == null || value === "") return null;
-  const revision = Number(value);
-  return Number.isInteger(revision) ? revision : Number.NaN;
+  if (typeof value === "number") {
+    if (!Number.isInteger(value) || value < 1) {
+      throw new Error("expectedRevision must be a strict integer.");
+    }
+    return value;
+  }
+  if (typeof value === "string" && /^[1-9][0-9]*$/.test(value)) {
+    return Number(value);
+  }
+  throw new Error("expectedRevision must be a strict integer.");
 }
 
 function consumedOps(existing) {
@@ -481,13 +551,13 @@ export function putArtifact(dir, input) {
     }
     if (!reopen) throw new Error("A changed question needs reopen: true.");
     if (!reopenId) throw new Error("A reopen needs a reopen id.");
+    if (consumedOps(existing).includes(reopenId)) {
+      throw new Error("A consumed reopen id cannot open a new question.");
+    }
     const expectedRevision = incomingExpectedRevision(input);
     if (expectedRevision == null) throw new Error("A reopen needs the expected prior revision.");
     if (expectedRevision !== existing.revision) {
       throw new Error("A stale reopen cannot skip the current revision.");
-    }
-    if (consumedOps(existing).includes(reopenId)) {
-      throw new Error("A consumed reopen id cannot open a new question.");
     }
     history.push(
       `${incomingText(input.updated, existing.updated)} prior question: ${existing.question}; prior answer: ${existing.choice}; prior note: ${existing.note ?? ""}; prior evidence: ${existing.progress}`,
@@ -516,19 +586,17 @@ export function putArtifact(dir, input) {
   }
 
   if (reopen) {
-    if (existing.reopenId && reopenId && existing.reopenId === reopenId && existing.question === question) {
-      return writeArtifact(dir, {
-        ...mergeObservation(existing, input, observationHistory(existing, input, history)),
-        status: "open",
-        choice: null,
-        note: null,
-        needsPerson: true,
-        question: existing.question,
-        kind: existing.kind,
-        revision: existing.revision,
-        reopenId: existing.reopenId,
-        reopenOps: consumedOps(existing),
-      });
+    if (reopenId && consumedOps(existing).includes(reopenId)) {
+      const expectedRevision = incomingExpectedRevision(input);
+      if (expectedRevision == null) throw new Error("A reopen needs the expected prior revision.");
+      if (
+        existing.reopenId === reopenId &&
+        existing.question === question &&
+        expectedRevision === existing.revision
+      ) {
+        return existing;
+      }
+      throw new Error("A consumed reopen id cannot open a new question.");
     }
     throw new Error("A repeated or stale reopen cannot replace the open question.");
   }
