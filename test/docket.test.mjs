@@ -48,6 +48,68 @@ test("demo ranks only person decisions and records the production hold", () => {
   assert.deepEqual(report.inboxAfter, ["missing-price", "receipt-copy"]);
 });
 
+test("cli show exposes exact decision choices and the stored recommendation only while waiting", () => {
+  const dir = tempDir();
+  try {
+    seedCli(dir);
+    const pending = runCli(["show", "migration", "--dir", dir]);
+    assert.equal(pending.status, 0, pending.stderr);
+    assert.match(pending.stdout, /choice: open/);
+    assert.ok(pending.stdout.includes('choices: ["hold","approve"]'));
+    assert.ok(pending.stdout.includes('recommended: "hold"'));
+
+    const before = readFileSync(join(dir, "migration.md"), "utf8");
+    const invalid = runCli(["choose", "migration", "not-a-choice", "--dir", dir]);
+    assert.notEqual(invalid.status, 0);
+    assert.equal(readFileSync(join(dir, "migration.md"), "utf8"), before);
+
+    const finished = runCli(["choose", "migration", "hold", "--dir", dir, "--note", "Checkpoint stale."]);
+    assert.equal(finished.status, 0, finished.stderr);
+    const answered = runCli(["show", "migration", "--dir", dir]);
+    assert.match(answered.stdout, /choice: hold/);
+    assert.match(answered.stdout, /note: Checkpoint stale\./);
+    assert.doesNotMatch(answered.stdout, /choices:|recommended:/);
+    assert.doesNotMatch(runCli(["inbox", "--dir", dir]).stdout, /migration/);
+
+    const reopened = cliPut(dir, {
+      ...readArtifact(dir, "migration"),
+      question: "Can the revised migration ship?",
+      choices: ["keep hold", "approve, after review"],
+      recommended: "keep hold",
+      reopen: true,
+      reopenId: "new-question",
+      expectedRevision: 1,
+    });
+    assert.equal(reopened.status, 0, reopened.stderr);
+    const shown = runCli(["show", "migration", "--dir", dir]);
+    assert.ok(shown.stdout.includes('choices: ["keep hold","approve, after review"]'));
+    assert.ok(shown.stdout.includes('recommended: "keep hold"'));
+    assert.match(shown.stdout, /choice: open/);
+    assert.match(runCli(["inbox", "--dir", dir]).stdout, /migration/);
+    const chosen = runCli(["choose", "migration", "keep hold", "--dir", dir]);
+    assert.equal(chosen.status, 0, chosen.stderr);
+    assert.match(runCli(["show", "migration", "--dir", dir]).stdout, /choice: keep hold/);
+    assert.doesNotMatch(runCli(["inbox", "--dir", dir]).stdout, /migration/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cli show distinguishes a working thread from a decision waiting on a person", () => {
+  const dir = tempDir();
+  try {
+    seedCli(dir);
+    const shown = runCli(["show", "cart", "--dir", dir]);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.match(shown.stdout, /choice: not awaiting a person/);
+    assert.doesNotMatch(shown.stdout, /choice: open|choices:|recommended:/);
+    assert.doesNotMatch(runCli(["inbox", "--dir", dir]).stdout, /cart/);
+    assert.notEqual(runCli(["choose", "cart", "keep-working", "--dir", dir]).status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("one artifact per thread is updated in place", () => {
   const dir = tempDir();
   try {

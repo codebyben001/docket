@@ -46,8 +46,12 @@ function printArtifact(artifact) {
   if (artifact.choice) {
     process.stdout.write(`choice: ${artifact.choice}\n`);
     if (artifact.note) process.stdout.write(`note: ${artifact.note}\n`);
-  } else {
+  } else if (artifact.needsPerson) {
     process.stdout.write("choice: open\n");
+    process.stdout.write(`choices: ${JSON.stringify(artifact.choices)}\n`);
+    process.stdout.write(`recommended: ${JSON.stringify(artifact.recommended)}\n`);
+  } else {
+    process.stdout.write("choice: not awaiting a person\n");
   }
 }
 
