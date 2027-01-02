@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { assertThread, choose, listArtifacts, parseArtifact, putArtifact, rankInbox, readArtifact } from "../lib.mjs";
+import { assertThread, choose, listArtifacts, parseArtifact, putArtifact, rankInbox, readArtifact, writeArtifact } from "../lib.mjs";
 import { runDemo } from "../docket.mjs";
 import { SAMPLE_NOW, migrationUpdate, seed } from "../sample.mjs";
 
@@ -35,6 +35,45 @@ function seedCli(dir) {
     assert.equal(result.status, 0, result.stderr);
   }
 }
+
+test("malformed CLI options refuse before reading or writing a decision", () => {
+  const dir = tempDir();
+  const first = join(dir, "first");
+  const second = join(dir, "second");
+  const file = join(dir, "input.json");
+  const invoke = (args) => spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf8" });
+  try {
+    writeFileSync(file, JSON.stringify(migrationSeed()));
+    const missingDir = invoke(["put", "--dir", "--file", file]);
+    assert.notEqual(missingDir.status, 0);
+    assert.match(missingDir.stderr, /--dir.*value/);
+    assert.equal(existsSync(join(dir, "--file")), false);
+
+    assert.equal(invoke(["put", "--dir", first, "--file", file]).status, 0);
+    assert.equal(invoke(["put", "--file", file, "--dir", second]).status, 0);
+    const before = readFileSync(join(first, "migration.md"), "utf8");
+    const cases = [
+      { args: ["--note", "--dir", first], error: /--note.*value/ },
+      { args: ["--dir", first, "--note"], error: /--note.*value/ },
+      { args: ["--dir", first, "--dir", second], error: /Duplicate.*--dir/ },
+      { args: ["--dir", first, "--n0te", "wrong"], error: /Unknown.*--n0te/ },
+      { args: ["--dir", first, "--note", "keep", "extra"], error: /Unexpected.*extra/ },
+    ];
+    for (const { args, error } of cases) {
+      const result = invoke(["choose", "migration", "hold", ...args]);
+      assert.notEqual(result.status, 0, JSON.stringify(args));
+      assert.match(result.stderr, error);
+      assert.equal(readFileSync(join(first, "migration.md"), "utf8"), before);
+      assert.equal(readFileSync(join(second, "migration.md"), "utf8"), before);
+    }
+    const chosen = invoke(["choose", "migration", "hold", "--note=--review", "--dir", first]);
+    assert.equal(chosen.status, 0, chosen.stderr);
+    assert.equal(readArtifact(first, "migration").note, "--review");
+    assert.equal(readArtifact(second, "migration").status, "open");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("demo ranks only person decisions and records the production hold", () => {
   const report = runDemo();
@@ -105,6 +144,44 @@ test("cli show distinguishes a working thread from a decision waiting on a perso
     assert.doesNotMatch(shown.stdout, /choice: open|choices:|recommended:/);
     assert.doesNotMatch(runCli(["inbox", "--dir", dir]).stdout, /cart/);
     assert.notEqual(runCli(["choose", "cart", "keep-working", "--dir", dir]).status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("persisted Markdown choice receipt distinguishes working, pending and answered threads", () => {
+  const dir = tempDir();
+  try {
+    const cart = seed.find((item) => item.thread === "cart");
+    const written = cliPut(dir, cart);
+    assert.equal(written.status, 0, written.stderr);
+    const path = join(dir, "cart.md");
+    const working = readFileSync(path, "utf8");
+    const receipt = (text) => text.match(/\n## Choice\n([\s\S]*?)\n\n## History\n/)?.[1];
+    assert.equal(receipt(working), "Not awaiting a person.");
+    const original = readArtifact(dir, "cart");
+    assert.equal(original.status, "open");
+    assert.equal(original.needsPerson, false);
+    assert.equal(original.choice, null);
+
+    // Previously written working receipts remain readable; a read never rewrites them.
+    const legacy = working.replace("## Choice\nNot awaiting a person.", "## Choice\nOpen. A person still decides.");
+    writeFileSync(path, legacy);
+    assert.deepEqual(readArtifact(dir, "cart"), original);
+    assert.equal(readFileSync(path, "utf8"), legacy);
+    assert.equal(cliPut(dir, cart).status, 0);
+    assert.equal(readFileSync(path, "utf8"), working);
+    assert.deepEqual(readArtifact(dir, "cart"), original);
+
+    assert.equal(cliPut(dir, migrationSeed()).status, 0);
+    const pending = readFileSync(join(dir, "migration.md"), "utf8");
+    assert.equal(receipt(pending), "Open. A person still decides.");
+    const chosen = runCli(["choose", "migration", "hold", "--dir", dir, "--note", "Checkpoint stale."]);
+    assert.equal(chosen.status, 0, chosen.stderr);
+    const answered = readFileSync(join(dir, "migration.md"), "utf8");
+    assert.equal(receipt(answered), "hold\nCheckpoint stale.");
+    assert.equal(readArtifact(dir, "migration").status, "answered");
+    assert.equal(readArtifact(dir, "migration").choice, "hold");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -832,4 +909,75 @@ The checkpoint is still stale.
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("CLI retains evidence at each new choice when later observations and reopens change progress", () => {
+  const dir = tempDir();
+  try {
+    seedCli(dir);
+    const unrelated = readFileSync(join(dir, "cart.md"), "utf8");
+    const a = "Checkpoint A was stale at first choice.";
+    const b = "Checkpoint B arrived after first choice.";
+    const c = "Checkpoint C was pending at second choice.";
+    const d = "Checkpoint D arrived after second choice.";
+    const q1 = migrationSeed().question, q2 = "Ship the revised migration?", q3 = "Ship the next migration?";
+    assert.equal(cliPut(dir, { ...migrationSeed(), progress: a }).status, 0);
+    assert.equal(runCli(["choose", "migration", "hold", "--dir", dir, "--note", "Hold A"]).status, 0);
+    assert.equal(cliPut(dir, { ...migrationSeed(), progress: b }).status, 0);
+    const held = readArtifact(dir, "migration");
+    assert.equal(held.progress, b);
+    assert.equal(held.choice, "hold");
+    assert.match(runCli(["show", "migration", "--dir", dir]).stdout, /choice: hold/);
+    assert.doesNotMatch(runCli(["inbox", "--dir", dir]).stdout, /migration/);
+    assert.equal(cliPut(dir, {
+      ...migrationSeed(), question: q2, progress: c, reopen: true, reopenId: "evidence-2", expectedRevision: 1,
+    }).status, 0);
+    const reopened = readArtifact(dir, "migration");
+    assert.equal(reopened.question, q2);
+    assert.equal(reopened.choice, null);
+    assert.equal(reopened.needsPerson, true);
+    assert.equal(reopened.revision, 2);
+    assert.equal(runCli(["choose", "migration", "hold", "--dir", dir, "--note", "Hold C"]).status, 0);
+    assert.equal(cliPut(dir, { ...migrationSeed(), question: q2, progress: d }).status, 0);
+    assert.equal(cliPut(dir, {
+      ...migrationSeed(), question: q3, progress: "Checkpoint E pending.", reopen: true, reopenId: "evidence-3", expectedRevision: 2,
+    }).status, 0);
+    const final = readArtifact(dir, "migration");
+    assert.equal(final.revision, 3);
+    assert.deepEqual(final.reopenOps, ["evidence-2", "evidence-3"]);
+    assert.equal(final.question, q3);
+    assert.equal(final.choice, null);
+    assert.ok(final.needsPerson);
+    // Previous choice evidence must survive two legal later observation/reopen cycles.
+    assert.equal(final.history.filter(line => line.includes("evidence at choice, revision 1: " + a)).length, 1);
+    assert.equal(final.history.filter(line => line.includes("evidence at choice, revision 2: " + c)).length, 1);
+    assert.ok(final.history.some(line => line.includes("prior question: " + q1) && line.includes("prior answer: hold") &&
+      line.includes("prior note: Hold A") && line.includes("prior evidence: " + b) && line.includes("latest observation")));
+    assert.ok(final.history.some(line => line.includes("prior question: " + q2) && line.includes("prior note: Hold C") &&
+      line.includes("prior evidence: " + d) && line.includes("latest observation")));
+    assert.match(runCli(["inbox", "--dir", dir]).stdout, /migration/);
+    assert.equal(readFileSync(join(dir, "cart.md"), "utf8"), unrelated);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an older answered receipt is not retroactively assigned choice-time evidence", () => {
+  const dir = tempDir();
+  try {
+    const history = ["2026-01-08T09:40:00Z artifact opened", "2026-01-08T10:00:00Z person chose hold"];
+    const legacy = { ...migrationSeed(), status: "answered", choice: "hold", note: "Old hold",
+      needsPerson: false, progress: "Latest stored legacy observation", history };
+    writeArtifact(dir, legacy);
+    const before = readFileSync(join(dir, "migration.md"), "utf8");
+    assert.equal(runCli(["show", "migration", "--dir", dir]).status, 0);
+    assert.equal(readFileSync(join(dir, "migration.md"), "utf8"), before);
+    assert.equal(cliPut(dir, { ...migrationSeed(), question: "Reopen the legacy question?",
+      reopen: true, reopenId: "legacy-reopen", expectedRevision: 1, progress: "New question pending" }).status, 0);
+    const reopened = readArtifact(dir, "migration");
+    assert.deepEqual(reopened.history.slice(0, history.length), history);
+    assert.equal(reopened.history.filter(line => line.includes("evidence at choice, revision")).length, 0);
+    assert.ok(reopened.history.some(line => line.includes("prior evidence: Latest stored legacy observation") &&
+      line.includes("latest observation for prior question, not necessarily at choice")));
+    assert.equal(reopened.revision, 2);
+    assert.equal(reopened.choice, null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
