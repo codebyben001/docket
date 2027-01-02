@@ -22,10 +22,22 @@ function usage() {
   node docket.mjs choose THREAD CHOICE --dir DIR [--note TEXT]`;
 }
 
-function arg(flag) {
-  const index = process.argv.indexOf(flag);
-  if (index < 0) return null;
-  return process.argv[index + 1] ?? null;
+function options(args, allowed) {
+  const result = new Map();
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i];
+    if (!token.startsWith("--")) throw new Error(`Unexpected argument: ${token}.`);
+    const equals = token.indexOf("=");
+    const flag = equals < 0 ? token : token.slice(0, equals);
+    if (!allowed.includes(flag)) throw new Error(`Unknown option: ${flag}.`);
+    if (result.has(flag)) throw new Error(`Duplicate option: ${flag}.`);
+    const value = equals < 0 ? args[++i] : token.slice(equals + 1);
+    if (value == null || (equals < 0 && value.startsWith("--"))) {
+      throw new Error(`${flag} needs a value.`);
+    }
+    result.set(flag, value);
+  }
+  return result;
 }
 
 function printInbox(rows) {
@@ -134,17 +146,18 @@ if (invokedDirectly)
         printDemo(report);
       }
     } else if (command === "inbox") {
-      const dir = arg("--dir");
+      const dir = options(process.argv.slice(3), ["--dir"]).get("--dir");
       if (!dir) throw new Error("inbox needs --dir.");
       printInbox(rankInbox(listArtifacts(dir)));
     } else if (command === "show") {
       const thread = process.argv[3];
-      const dir = arg("--dir");
-      if (!thread || !dir) throw new Error("show needs THREAD and --dir.");
+      const dir = options(process.argv.slice(4), ["--dir"]).get("--dir");
+      if (!thread || thread.startsWith("--") || !dir) throw new Error("show needs THREAD and --dir.");
       printArtifact(readArtifact(dir, thread));
     } else if (command === "put") {
-      const dir = arg("--dir");
-      const file = arg("--file");
+      const parsed = options(process.argv.slice(3), ["--dir", "--file"]);
+      const dir = parsed.get("--dir");
+      const file = parsed.get("--file");
       if (!dir || !file) throw new Error("put needs --dir and --file.");
       const input = JSON.parse(readFileSync(file, "utf8"));
       const saved = putArtifact(dir, input);
@@ -152,9 +165,10 @@ if (invokedDirectly)
     } else if (command === "choose") {
       const thread = process.argv[3];
       const choice = process.argv[4];
-      const dir = arg("--dir");
-      const note = arg("--note");
-      if (!thread || !choice || !dir) {
+      const parsed = options(process.argv.slice(5), ["--dir", "--note"]);
+      const dir = parsed.get("--dir");
+      const note = parsed.get("--note") ?? null;
+      if (!thread || thread.startsWith("--") || !choice || !dir) {
         throw new Error("choose needs THREAD, CHOICE, and --dir.");
       }
       const saved = choose(dir, thread, choice, note);

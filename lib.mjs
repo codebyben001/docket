@@ -288,7 +288,9 @@ export function renderArtifact(artifact) {
   const choiceBlock =
     artifact.status === "answered"
       ? `${artifact.choice}${artifact.note ? `\n${artifact.note}` : ""}`
-      : "Open. A person still decides.";
+      : artifact.needsPerson
+        ? "Open. A person still decides."
+        : "Not awaiting a person.";
   const history = artifact.history.map((line) => `- ${line}`).join("\n");
   return `---
 thread: ${encodeScalar(artifact.thread)}
@@ -554,7 +556,7 @@ export function putArtifact(dir, input) {
       throw new Error("A stale reopen cannot skip the current revision.");
     }
     history.push(
-      `${incomingText(input.updated, existing.updated)} prior question: ${existing.question}; prior answer: ${existing.choice}; prior note: ${existing.note ?? ""}; prior evidence: ${existing.progress}`,
+      `${incomingText(input.updated, existing.updated)} prior question: ${existing.question}; prior answer: ${existing.choice}; prior note: ${existing.note ?? ""}; prior evidence: ${existing.progress}; evidence timing: latest observation for prior question, not necessarily at choice`,
     );
     return writeArtifact(dir, {
       ...existing,
@@ -629,6 +631,6 @@ export function choose(dir, thread, choice, note, updated) {
     choice,
     note: note ?? null,
     updated: stamp,
-    history: [...current.history, `${stamp} person chose ${choice}`],
+    history: [...current.history, `${stamp} person chose ${choice}; evidence at choice, revision ${current.revision}: ${current.progress}`],
   });
 }
